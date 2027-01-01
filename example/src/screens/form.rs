@@ -1,7 +1,10 @@
 //! Form example screen — demonstrates Material Design 3 input components
 //! composed into a realistic form layout with interactive state.
 
-use gpui::{div, prelude::*, px, rgb, Context, MouseDownEvent};
+use gpui::{
+    div, prelude::*, px, rgb, Context, Entity, MouseButton, MouseDownEvent, Subscription, Window,
+};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_mobile::components::material::{
     Card, Checkbox, CircularProgressIndicator, FilledButton, MaterialTheme, OutlinedButton, Radio,
     RadioGroup, Slider, Switch, TextButton, TextInput, TextField,
@@ -22,12 +25,12 @@ pub struct FormState {
     pub experience: f32,
     pub terms_accepted: bool,
     pub newsletter: bool,
-    // Text input fields (with cursor/selection state)
-    pub full_name: TextField,
+    // Text input fields (with cursor/selection state). The full name is a GPUI Kit
+    // input instead, see `FullName`.
     pub email: TextField,
     pub phone: TextField,
     /// Which field is currently focused (None = no field focused).
-    pub focused_field: Option<u8>, // 0=name, 1=email, 2=phone
+    pub focused_field: Option<u8>, // 1=email, 2=phone
 }
 
 impl Default for FormState {
@@ -41,7 +44,6 @@ impl Default for FormState {
             experience: 0.3,
             terms_accepted: false,
             newsletter: false,
-            full_name: TextField::new("Jane Doe"),
             email: TextField::new("jane@example.com"),
             phone: TextField::new("+1 (555) 123-4567"),
             focused_field: None,
@@ -109,7 +111,6 @@ pub fn dismiss_form_keyboard() {
         let mut state = s.borrow_mut();
         if state.form.focused_field.is_some() {
             state.form.focused_field = None;
-            state.form.full_name.selection = None;
             state.form.email.selection = None;
             state.form.phone.selection = None;
             gpui_mobile::hide_keyboard();
@@ -141,7 +142,6 @@ pub fn drain_pending_text() {
             FORM_STATE.with(|s| {
                 let mut state = s.borrow_mut();
                 let field = match state.form.focused_field {
-                    Some(0) => &mut state.form.full_name,
                     Some(1) => &mut state.form.email,
                     Some(2) => &mut state.form.phone,
                     _ => return,
@@ -162,7 +162,6 @@ pub fn drain_pending_text() {
             let mut state = s.borrow_mut();
             if backspace_count >= 6 {
                 let field = match state.form.focused_field {
-                    Some(0) => &mut state.form.full_name,
                     Some(1) => &mut state.form.email,
                     Some(2) => &mut state.form.phone,
                     _ => return,
@@ -173,7 +172,6 @@ pub fn drain_pending_text() {
             } else {
                 for text in texts {
                     let field = match state.form.focused_field {
-                        Some(0) => &mut state.form.full_name,
                         Some(1) => &mut state.form.email,
                         Some(2) => &mut state.form.phone,
                         _ => continue,
@@ -190,6 +188,90 @@ pub fn drain_pending_text() {
             }
         });
     });
+}
+
+/// The "Full Name" field: a GPUI Kit input, which has a GPUI input handler. The keyboard
+/// can read it, so Gboard suggests words here. The other fields use the text callback.
+pub struct FullName {
+    input: Entity<InputState>,
+    focused: bool,
+    _events: Subscription,
+}
+
+impl FullName {
+    pub fn new(window: &mut Window, cx: &mut Context<Router>) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Enter your name")
+                .default_value("Jane Doe")
+        });
+        let events = cx.subscribe_in(&input, window, |router, _, event, window, cx| {
+            match event {
+                InputEvent::Focus => {
+                    router.set_full_name_focused(true);
+                    dismiss_form_keyboard();
+                    gpui_mobile::show_keyboard();
+                }
+                InputEvent::Blur => {
+                    router.set_full_name_focused(false);
+                    // GPUI hides the keyboard now. If a field that uses the text callback was
+                    // tapped, it has asked for the keyboard already, so ask again after that.
+                    window.on_next_frame(|_, _| {
+                        match FORM_STATE.with(|s| s.borrow().form.focused_field) {
+                            Some(1) => gpui_mobile::show_keyboard_with_type(KeyboardType::EmailAddress),
+                            Some(2) => gpui_mobile::show_keyboard_with_type(KeyboardType::Phone),
+                            _ => gpui_mobile::hide_keyboard(),
+                        }
+                    });
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        Self {
+            input,
+            focused: false,
+            _events: events,
+        }
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    /// Looks like the Material `TextInput` of the other fields.
+    fn render(&self, theme: MaterialTheme) -> impl IntoElement {
+        let (label, border) = if self.focused {
+            (theme.primary, theme.primary)
+        } else {
+            (theme.on_surface_variant, theme.outline)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .child(div().text_xs().text_color(rgb(label)).child("Full Name"))
+            .child(
+                div()
+                    .rounded_md()
+                    .border_color(rgb(border))
+                    .map(|this| if self.focused { this.border_2() } else { this.border_1() })
+                    .bg(rgb(theme.surface))
+                    // The screen closes the keyboard on a tap anywhere else.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .text_sm()
+                            .text_color(rgb(theme.on_surface)),
+                    ),
+            )
+    }
 }
 
 /// Render the Material Form example screen with interactive controls.
@@ -211,9 +293,6 @@ pub fn render(router: &Router, cx: &mut Context<Router>) -> impl IntoElement {
         experience,
         terms_accepted,
         newsletter,
-        full_name_text,
-        full_name_cursor,
-        full_name_selection,
         email_text,
         email_cursor,
         email_selection,
@@ -235,9 +314,6 @@ pub fn render(router: &Router, cx: &mut Context<Router>) -> impl IntoElement {
             f.experience,
             f.terms_accepted,
             f.newsletter,
-            f.full_name.text.clone(),
-            f.full_name.cursor,
-            f.full_name.normalized_selection(),
             f.email.text.clone(),
             f.email.cursor,
             f.email.normalized_selection(),
@@ -299,22 +375,7 @@ pub fn render(router: &Router, cx: &mut Context<Router>) -> impl IntoElement {
                         .gap_4()
                         .p_4()
                         .child(
-                            TextInput::<Router>::new("input-name", theme)
-                                .label("Full Name")
-                                .value(&full_name_text)
-                                .cursor(full_name_cursor)
-                                .selection(full_name_selection)
-                                .placeholder("Enter your name")
-                                .keyboard_type(KeyboardType::Default)
-                                .focused(focused_field == Some(0))
-                                .on_tap_notify(|event: &MouseDownEvent| {
-                                    log::info!("Form: name field tapped");
-                                    TAPPED_FIELD.with(|f| *f.borrow_mut() = Some(0));
-                                    TAPPED_X.with(|x| *x.borrow_mut() = Some(event.position.x.as_f32()));
-                                    install_keyboard_callback();
-                                    gpui_mobile::show_keyboard_with_type(KeyboardType::Default);
-                                })
-                                .render(cx),
+                            div().children(router.full_name.as_ref().map(|name| name.render(theme))),
                         )
                         .child(
                             TextInput::<Router>::new("input-email", theme)

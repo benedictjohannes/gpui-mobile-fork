@@ -198,7 +198,8 @@ pub struct Router {
     animation_playground: Option<AnimationPlayground>,
     /// The shader showcase demo (lazily created when the screen is visited).
     shader_showcase: Option<ShaderShowcase>,
-
+    /// The "Full Name" field of the form (lazily created when the screen is visited).
+    full_name: Option<form::FullName>,
 }
 
 impl Router {
@@ -235,6 +236,7 @@ impl Router {
             safe_area,
             animation_playground: None,
             shader_showcase: None,
+            full_name: None,
         }
     }
 
@@ -283,6 +285,12 @@ impl Router {
 
         #[allow(unreachable_code)]
         SafeArea::default()
+    }
+
+    fn set_full_name_focused(&mut self, focused: bool) {
+        if let Some(name) = &mut self.full_name {
+            name.set_focused(focused);
+        }
     }
 
     /// Navigate to a new screen, pushing the current one onto the history stack.
@@ -483,6 +491,10 @@ impl Router {
             _ => {}
         }
 
+        if self.current_screen == Screen::Form && self.full_name.is_none() {
+            self.full_name = Some(form::FullName::new(window, cx));
+        }
+
         let screen_content = match self.current_screen {
             Screen::Markdown => markdown::render(cx).into_any_element(),
             Screen::Home => self.render_home_screen(cx).into_any_element(),
@@ -513,7 +525,11 @@ impl Router {
             // Dismiss keyboard when tapping outside text input fields.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                    if this.full_name.as_ref().is_some_and(|name| name.is_focused()) {
+                        // Hides the keyboard, unless another field was tapped.
+                        window.blur(cx);
+                    }
                     let form_had_focus = form::has_focused_field();
                     let chat_had_focus = chat::CHAT_STATE.with(|s| s.borrow().focused);
                     if form_had_focus {
